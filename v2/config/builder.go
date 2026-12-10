@@ -498,6 +498,21 @@ func setOutboundsContext(ctx context.Context, options *option.Options, input *op
 	outbounds = expandLegendParentRefs(ctx, outbounds, legendParentVirtuals)
 	endpoints = expandLegendParentRefsInEndpoints(ctx, endpoints, legendParentVirtuals)
 
+	// The rewrite can drop a wrapper whose members all disappeared with their
+	// legend parent. Selector/TestMode membership must follow the post-expansion
+	// outbound set, or it would add the empty wrapper back as a dangling tag.
+	liveOutbounds := make(map[string]bool, len(outbounds))
+	for _, outbound := range outbounds {
+		liveOutbounds[outbound.Tag] = true
+	}
+	keptWrapperTags := wrapperTags[:0]
+	for _, tag := range wrapperTags {
+		if liveOutbounds[tag] {
+			keptWrapperTags = append(keptWrapperTags, tag)
+		}
+	}
+	wrapperTags = keptWrapperTags
+
 	// WARP nodes live in a dedicated local profile (Flutter WarpAutoProfileSync).
 	// Do not mix them into other profiles — multi-select merge covers composition.
 	// Empty ConnectionTestUrls means latency checks are disabled — do not backfill
@@ -532,6 +547,7 @@ func setOutboundsContext(ctx context.Context, options *option.Options, input *op
 		// pathology-only profile probes an empty pool here.
 		selectTags := append([]string{}, tags...)
 		selectTags = append(selectTags, rotationTags...)
+		selectTags = append(selectTags, wrapperTags...)
 		if slim := strings.TrimSpace(opt.TestOutboundTag); slim != "" {
 			found := false
 			for _, t := range selectTags {
@@ -723,6 +739,7 @@ func setOutboundsContext(ctx context.Context, options *option.Options, input *op
 	}
 	selectorTags := append([]string{}, tags...)
 	selectorTags = append(selectorTags, rotationTags...)
+	selectorTags = append(selectorTags, wrapperTags...)
 	if len(tags) > 1 {
 		selectorTags = append([]string{urlTest.Tag, balancer.Tag}, selectorTags...)
 		defaultSelect = balancer.Tag // auto load-balance until user picks otherwise
@@ -1437,4 +1454,3 @@ func setRoutingOptions(options *option.Options, input *option.Options, hopt *Cli
 
 	return nil
 }
-

@@ -65,6 +65,12 @@ func patchOutboundFragment(base option.Outbound, configOpt ClientOptions) option
 	if tlsopt, ok := base.Options.(option.OutboundTLSOptionsWrapper); ok {
 		tls := tlsopt.TakeOutboundTLSOptions()
 		if tls != nil && tls.Enabled {
+			// Both false flags plus a shipped fallback delay are the CP's explicit
+			// fragment-off shape. Do not re-enable a mode from global TLS tricks,
+			// replace its delay, or apply fragment-related dialer changes.
+			if !tls.Fragment && !tls.RecordFragment && tls.FragmentFallbackDelay != 0 {
+				return base
+			}
 			// A subscription may already carry an explicit shaping decision
 			// (the CP "fragmenter" section or a hand-tuned profile). The two
 			// fields are plain bools, so "unset" and "false" are the same, but
