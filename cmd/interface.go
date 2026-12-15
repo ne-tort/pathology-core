@@ -1,12 +1,13 @@
 package cmd
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"time"
-
-	"context"
 
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/include"
@@ -38,11 +39,27 @@ func init() {
 
 func ParseCli(args []string) error {
 	mainCommand.SetArgs(args)
-	err := mainCommand.Execute()
+	cmd, err := mainCommand.ExecuteC()
 	if err != nil {
-		log.Fatal(err)
+		// Cobra says an error itself, with the usage under it, unless the
+		// command silences that — then it is said here, straight to stderr: a
+		// failed engine start leaves the engine's logger closed, and a
+		// log.Fatal through it exits without a word.
+		if cmd != nil && cmd.SilenceErrors {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+		}
+		os.Exit(1)
 	}
 	return err
+}
+
+// outputPath is where -o writes. preRun has already made the working
+// directory (-D) the current one, so a relative path is taken from there, as
+// every other path the command is given, and an absolute one is kept: joined
+// onto the working directory it would name a path inside a path.
+func outputPath(path string) string {
+	absolute, _ := filepath.Abs(path)
+	return absolute
 }
 
 func preRun(cmd *cobra.Command, args []string) {

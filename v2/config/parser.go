@@ -43,7 +43,7 @@ func ParseConfig(ctx context.Context, opt *ReadOptions, debug bool, configOpt *C
 	if err != nil {
 		return nil, err
 	}
-	return parseConfigContent(ctx, content, debug, configOpt, fullConfig)
+	return parseConfigContent(ctx, content, debug, configOpt, fullConfig, opt.Lenient)
 }
 
 func ParseConfigBytes(ctx context.Context, opt *ReadOptions, debug bool, configOpt *ClientOptions, fullConfig bool) ([]byte, error) {
@@ -60,7 +60,7 @@ func ParseConfigBytes(ctx context.Context, opt *ReadOptions, debug bool, configO
 
 	return options.MarshalJSONContext(ctx)
 }
-func parseConfigContent(ctx context.Context, content []byte, debug bool, configOpt *ClientOptions, fullConfig bool) (*option.Options, error) {
+func parseConfigContent(ctx context.Context, content []byte, debug bool, configOpt *ClientOptions, fullConfig bool, lenient bool) (*option.Options, error) {
 	if configOpt == nil {
 		configOpt = DefaultClientOptions()
 	}
@@ -122,7 +122,7 @@ func parseConfigContent(ctx context.Context, content []byte, debug bool, configO
 				return nil, fmt.Errorf("[SingboxParser] marshal error: %w", err)
 			}
 
-			return patchConfigStr(ctx, newContent, "SingboxParser", configOpt, fullConfig)
+			return patchConfigStr(ctx, newContent, "SingboxParser", configOpt, fullConfig, lenient)
 		}
 	}
 
@@ -141,7 +141,7 @@ func parseConfigContent(ctx context.Context, content []byte, debug bool, configO
 		if err != nil {
 			return nil, fmt.Errorf("[ClashParser] patching clash config error: %w", err)
 		}
-		return patchConfigStr(ctx, output, "ClashParser", configOpt, fullConfig)
+		return patchConfigStr(ctx, output, "ClashParser", configOpt, fullConfig, lenient)
 	}
 
 	// v2ray path. ray2sing takes share links (and base64 blobs of them): it
@@ -168,7 +168,7 @@ func parseConfigContent(ctx context.Context, content []byte, debug bool, configO
 		} else if migrated != nil {
 			v2ray = migrated
 		}
-		return patchConfigOptions(ctx, v2ray, "V2rayParser", configOpt, fullConfig)
+		return patchConfigOptions(ctx, v2ray, "V2rayParser", configOpt, fullConfig, lenient)
 	}
 
 	return nil, fmt.Errorf("unable to determine config format")
@@ -262,9 +262,9 @@ func migrateOptionsJSON(ctx context.Context, options *option.Options) (*option.O
 	return migrated, nil
 }
 
-func patchConfigStr(ctx context.Context, content []byte, name string, configOpt *ClientOptions, fullConfig bool) (*option.Options, error) {
+func patchConfigStr(ctx context.Context, content []byte, name string, configOpt *ClientOptions, fullConfig bool, lenient bool) (*option.Options, error) {
 	filterInbounds := fullConfig || (configOpt != nil && configOpt.EnableFullConfig)
-	filtered, err := filterValidLeavesJSON(ctx, content, filterInbounds)
+	filtered, err := filterLeaves(ctx, content, filterInbounds, lenient)
 	if err != nil {
 		return nil, fmt.Errorf("[%s] filter leaves: %w", name, err)
 	}
@@ -275,12 +275,15 @@ func patchConfigStr(ctx context.Context, content []byte, name string, configOpt 
 		return nil, fmt.Errorf("[SingboxParser] unmarshal error: %w", err)
 	}
 
-	return patchConfigOptions(ctx, &options, name, configOpt, fullConfig)
+	return patchConfigOptions(ctx, &options, name, configOpt, fullConfig, lenient)
 }
-func patchConfigOptions(ctx context.Context, options *option.Options, name string, configOpt *ClientOptions, fullConfig bool) (*option.Options, error) {
+func patchConfigOptions(ctx context.Context, options *option.Options, name string, configOpt *ClientOptions, fullConfig bool, lenient bool) (*option.Options, error) {
 	_ = ctx
 	_ = configOpt
 	_ = fullConfig
+	if lenient {
+		return validateResultLenient(ctx, options, name)
+	}
 	return validateResult(ctx, options, name)
 }
 

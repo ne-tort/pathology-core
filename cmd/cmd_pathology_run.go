@@ -8,44 +8,27 @@ import (
 )
 
 var hcommandRun = &cobra.Command{
-	Use:   "run",
-	Short: "run",
-	Args:  cobra.OnlyValidArgs,
-	Run:   runCommand,
+	Use:   "run [profile]",
+	Short: "Run a profile - a config file or a subscription URL - as a local proxy",
+	Args:  cobra.MaximumNArgs(1),
+	RunE:  runCommand,
 }
 
 func init() {
-	// hcommandRun.PersistentFlags().BoolP("help", "", false, "help for this command")
-	// hcommandRun.Flags().StringVarP(&clientSettingPath, "pathology", "d", "", "Pathology Setting JSON Path")
-
 	addHConfigFlags(hcommandRun)
+	addStandaloneFlags(hcommandRun)
 
 	mainCommand.AddCommand(hcommandRun)
 }
 
-func runCommand(cmd *cobra.Command, args []string) {
-	hcore.Setup(
-		&hcore.SetupRequest{
-			BasePath:          "./tmp",
-			WorkingDir:        "./",
-			TempDir:           "./tmp",
-			FlutterStatusPort: 0,
-			Debug:             false,
-			Mode:              hcore.SetupMode_GRPC_NORMAL_INSECURE,
-			Listen:            "127.0.0.1:17078",
-		}, nil,
-	)
-	// conn, err := grpc.Dial("127.0.0.1:17078", grpc.WithInsecure())
-	// if err != nil {
-	// 	fmt.Printf("did not connect: %v", err)
-	// }
-	// defer conn.Close()
-	// c := hello.NewHelloClient(conn)
-	// ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-	// defer cancel()
-	// res, err := c.SayHello(ctx, &hello.HelloRequest{Name: "test"})
-	// fmt.Println(res, err)
-	// <-time.After(10 * time.Second)
+func runCommand(cmd *cobra.Command, args []string) error {
+	// A wrong flag is a question about the usage; a profile that does not run
+	// is not.
+	cmd.SilenceUsage = true
+	configPath, err := profileRef("run", args)
+	if err != nil {
+		return err
+	}
 	ctx := libbox.BaseContext(nil)
-	hcore.RunStandalone(ctx, clientSettingPath, configPath, defaultConfigs)
+	return hcore.RunStandalone(ctx, clientSettingPath, configPath, *standaloneConfigOptions(), &standaloneOptions)
 }

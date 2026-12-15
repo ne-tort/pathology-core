@@ -3,49 +3,67 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/ne-tort/pathology-core/v2/config"
+	hcore "github.com/ne-tort/pathology-core/v2/hcore"
 	"github.com/sagernet/sing-box/experimental/libbox"
-	"github.com/sagernet/sing-box/log"
 	"github.com/spf13/cobra"
 )
 
 var commandParseOutputPath string
 
 var commandParse = &cobra.Command{
-	Use:   "parse",
-	Short: "Parse configuration",
-	Args:  cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
-		err := parse(args[0])
-		if err != nil {
-			log.Fatal(err)
-		}
+	Use:   "parse [profile]",
+	Short: "Parse a profile - a config file or a subscription URL - without building or running it",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// A wrong flag is a question about the usage; a profile that does not
+		// parse is not.
+		cmd.SilenceUsage = true
+		return parse(args)
 	},
 }
 
 func init() {
+	commandParse.Flags().StringVarP(&configPath, "config", "c", "", "proxy config path or url")
 	commandParse.Flags().StringVarP(&commandParseOutputPath, "output", "o", "", "write result to file path instead of stdout")
+	addProfileFlags(commandParse)
 
 	mainCommand.AddCommand(commandParse)
 }
 
-func parse(path string) error {
+// parse reads the profile named by -c or as the only argument, as run and
+// build take it.
+func parse(args []string) error {
+	ref, err := profileRef("parse", args)
+	if err != nil {
+		return err
+	}
 	ctx := libbox.BaseContext(nil)
 
-	configStr, err := config.ParseConfigBytes(ctx, &config.ReadOptions{Path: path}, true, nil, false)
+	// The parser reports what it dropped on stdout; the config has to be the
+	// only thing there.
+	var profile hcore.Profile
+	var configStr []byte
+	err = hcore.QuietStdout(func() error {
+		var err error
+		if profile, err = hcore.ReadProfile(ctx, ref, &standaloneOptions); err != nil {
+			return err
+		}
+		configStr, err = config.ParseConfigBytes(ctx, &config.ReadOptions{Content: profile.Content, Lenient: !standaloneOptions.Strict}, true, nil, false)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 
 	if commandParseOutputPath != "" {
-		outputPath, _ := filepath.Abs(filepath.Join(workingDir, commandParseOutputPath))
-		err = os.WriteFile(outputPath, configStr, 0o644)
+		target := outputPath(commandParseOutputPath)
+		err = os.WriteFile(target, configStr, 0o644)
 		if err != nil {
 			return err
 		}
-		fmt.Println("result successfully written to ", outputPath)
+		fmt.Fprintln(os.Stderr, "result successfully written to", target)
 	} else {
 		os.Stdout.Write(configStr)
 	}

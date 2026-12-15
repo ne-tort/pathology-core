@@ -445,6 +445,7 @@ func TestGroupWrappersAreNotLeaves(t *testing.T) {
 	input := &option.Options{
 		Outbounds: []option.Outbound{
 			testVLESSLeaf("node-a"),
+			testVLESSLeaf("node-b"),
 			{
 				Type: C.TypeFailover,
 				Tag:  "fo",
@@ -453,10 +454,11 @@ func TestGroupWrappersAreNotLeaves(t *testing.T) {
 				},
 			},
 			{
+				// Two paths: the engine refuses to construct a scatter with one.
 				Type: C.TypeScatter,
 				Tag:  "sc",
 				Options: &option.ScatterOutboundOptions{
-					Paths: []string{"node-a"},
+					Paths: []string{"node-a", "node-b"},
 				},
 			},
 		},

@@ -14,6 +14,11 @@ type ReadOptions struct {
 	Path    string
 	Content string
 	Options *option.Options
+	// Lenient selects the standalone-CLI parse: keys this build does not know
+	// are dropped instead of failing the document, and references to objects
+	// missing from the profile are repaired instead of failing the build. The
+	// app never sets it.
+	Lenient bool
 }
 
 // IsScratchConfigPath reports validate-only / temporary profile paths that must not

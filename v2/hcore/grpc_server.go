@@ -203,10 +203,10 @@ func StartGrpcServer(listenAddressG string, service string) (*grpc.Server, error
 	} else if service == "tunnel" {
 		// RegisterTunnelServiceServer(s, &TunnelService{})
 	}
-	log.Info("Server listening on %s", listenAddressG)
+	log.Info(fmt.Sprintf("Server listening on %s", listenAddressG))
 	go func() {
 		if err := s.Serve(lis); err != nil {
-			log.Error("failed to serve: %v", err)
+			log.Error(fmt.Sprintf("failed to serve: %v", err))
 		}
 		log.Info("Server stopped")
 		// cancel()
@@ -306,7 +306,7 @@ func StartGrpcServerByMode(listenAddressG string, mode SetupMode) (*grpc.Server,
 		return nil, err
 	}
 	Log(LogLevel_DEBUG, LogType_CORE, fmt.Sprintf("grpcServer started on %s\n", listenAddressG))
-	log.Info("Server listening on %s", listenAddressG)
+	log.Info(fmt.Sprintf("Server listening on %s", listenAddressG))
 
 	// Run the server in a goroutine. Capture the instance: reading
 	// grpcServer[mode] here raced with Close (unsynchronized map read), and a

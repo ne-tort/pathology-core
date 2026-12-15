@@ -498,6 +498,11 @@ func setOutboundsContext(ctx context.Context, options *option.Options, input *op
 	outbounds = expandLegendParentRefs(ctx, outbounds, legendParentVirtuals)
 	endpoints = expandLegendParentRefsInEndpoints(ctx, endpoints, legendParentVirtuals)
 
+	// The filters above drop leaves a kept wrapper may still name (see
+	// trimWrapperMembers). This has to follow the legend rewrite: the virtuals
+	// it puts into a member list are the tags the engine will have.
+	outbounds = trimWrapperMembers(ctx, outbounds, endpoints, legendParentVirtuals)
+
 	// The rewrite can drop a wrapper whose members all disappeared with their
 	// legend parent. Selector/TestMode membership must follow the post-expansion
 	// outbound set, or it would add the empty wrapper back as a dangling tag.

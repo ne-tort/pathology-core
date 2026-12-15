@@ -110,6 +110,15 @@ func (c *ParseWarningsCollector) addMigration(msg string) {
 	c.migrations = append(c.migrations, sanitizeParseWarningReason(msg))
 }
 
+// absorb appends everything other collected, after what c already holds.
+func (c *ParseWarningsCollector) absorb(other *ParseWarningsCollector) {
+	if c == nil || other == nil {
+		return
+	}
+	c.drops = append(c.drops, other.drops...)
+	c.migrations = append(c.migrations, other.migrations...)
+}
+
 // MessageJSON serializes the collected warnings for ParseResponse.Message.
 // Returns "" when nothing was dropped or migrated.
 func (c *ParseWarningsCollector) MessageJSON() string {

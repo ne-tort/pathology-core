@@ -57,4 +57,5 @@ var commandInstance = &cobra.Command{
 func init() {
 	mainCommand.AddCommand(commandInstance)
 	addHConfigFlags(commandInstance)
+	commandInstance.MarkFlagRequired("config")
 }

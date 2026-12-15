@@ -484,3 +484,139 @@ func TestSoftParseKeepsEndpointTagSharedWithInbound(t *testing.T) {
 		t.Fatalf("inbound/endpoint tag reuse is legal: %s", msg)
 	}
 }
+
+// A subscription that ships its own {"type":"direct","tag":"direct"} (the
+// subserver's client template does) made the group validator add its "direct"
+// stub next to it. The stub document then carried the tag twice, the engine
+// rejected EVERY group with "duplicate outbound/endpoint tag: direct", and the
+// profile lost its selectors and wrappers ("skip invalid outbound group ...").
+// checkOutboundLeafRange already renamed its stub for the same reason; the
+// group pool has to follow suit.
+func TestSoftParseKeepsGroupsBesideSubscriptionDirect(t *testing.T) {
+	const psk = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+	for _, tc := range []struct {
+		name  string
+		group string
+	}{
+		{"selector", `{"type":"selector","tag":"sel","outbounds":["vless-1","vless-2"],"default":"vless-1"}`},
+		{"urltest", `{"type":"urltest","tag":"ut","outbounds":["vless-1","vless-2"]}`},
+		{"failover", `{"type":"failover","tag":"fo","outbounds":["vless-1","vless-2"],"psk":"` + psk + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, collector := config.WithParseWarnings(config_test_libboxCtx())
+			raw := `{"outbounds":[
+				{"type":"vless","tag":"vless-1","server":"1.2.3.4","server_port":443,"uuid":"387c6b84-2e30-4b67-83c9-aa5692550e65"},
+				{"type":"vless","tag":"vless-2","server":"5.6.7.8","server_port":443,"uuid":"387c6b84-2e30-4b67-83c9-aa5692550e65"},
+				{"type":"direct","tag":"direct"},
+				` + tc.group + `]}`
+			parsed, err := config.ParseConfigBytes(ctx, &config.ReadOptions{Content: raw}, true, config.DefaultClientOptions(), false)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			s := string(parsed)
+			var doc map[string]interface{}
+			if jErr := json.Unmarshal(parsed, &doc); jErr != nil {
+				t.Fatalf("not JSON: %v", jErr)
+			}
+			outbounds, _ := doc["outbounds"].([]interface{})
+			// leaves: 2 proxies + the subscription's own direct; + the group.
+			if len(outbounds) != 4 {
+				t.Fatalf("want 2 leaves + subscription direct + group, got %d: %s", len(outbounds), s)
+			}
+			direct := 0
+			for _, item := range outbounds {
+				m := item.(map[string]interface{})
+				if m["tag"] == "direct" {
+					direct++
+				}
+			}
+			if direct != 1 {
+				t.Fatalf("the direct tag must be declared exactly once, got %d: %s", direct, s)
+			}
+			if msg := collector.MessageJSON(); strings.Contains(msg, "duplicate") || strings.Contains(msg, "skip invalid outbound group") {
+				t.Fatalf("groups must survive next to the subscription's direct: %s", msg)
+			}
+		})
+	}
+}
+
+const softParseWireGuardEndpoint = `{"type":"wireguard","tag":"cp-wg","mtu":1280,"private_key":"0LsR4SqOKUCNJglOhh4sm4mXB8OFg34BUTGL5UW4Ono=","address":["10.8.0.2/32"],"subnet":"10.8.0.0/24","use_exit_node":true,"peers":[{"address":"163.5.180.181","port":3244,"public_key":"B6dhYOVNkjSZZTkFQRQzpnwVdV1yOm9Y5z4xKA0Ji0c=","persistent_keepalive_interval":25}]}`
+
+// Endpoints share the outbound tag namespace, so a group may name a wireguard
+// endpoint as a member. The group check only knew outbound tags and dropped
+// such a selector with "references unknown outbound tags" — a legal group,
+// silently.
+func TestSoftParseKeepsGroupWithEndpointMember(t *testing.T) {
+	ctx, collector := config.WithParseWarnings(config_test_libboxCtx())
+	raw := `{"outbounds":[
+		{"type":"selector","tag":"proxy","outbounds":["cp-wg","vless-1"],"default":"cp-wg"},
+		{"type":"vless","tag":"vless-1","server":"1.2.3.4","server_port":443,"uuid":"387c6b84-2e30-4b67-83c9-aa5692550e65"},
+		{"type":"direct","tag":"direct"}],
+		"endpoints":[` + softParseWireGuardEndpoint + `]}`
+	parsed, err := config.ParseConfigBytes(ctx, &config.ReadOptions{Content: raw}, true, config.DefaultClientOptions(), false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	s := string(parsed)
+	if !strings.Contains(s, `"tag":"proxy"`) || !strings.Contains(s, `"cp-wg","vless-1"`) {
+		t.Fatalf("the group must survive with its endpoint member: %s", s)
+	}
+	if msg := collector.MessageJSON(); msg != "" {
+		t.Fatalf("nothing may be dropped: %s", msg)
+	}
+}
+
+// An endpoint the filter drops is not a legal member afterwards.
+func TestSoftParseGroupLosesDroppedEndpointMember(t *testing.T) {
+	ctx, collector := config.WithParseWarnings(config_test_libboxCtx())
+	raw := `{"outbounds":[
+		{"type":"selector","tag":"proxy","outbounds":["cp-wg"],"default":"cp-wg"},
+		{"type":"vless","tag":"vless-1","server":"1.2.3.4","server_port":443,"uuid":"387c6b84-2e30-4b67-83c9-aa5692550e65"},
+		{"type":"direct","tag":"direct"}],
+		"endpoints":[{"type":"futureep","tag":"cp-wg"}]}`
+	parsed, err := config.ParseConfigBytes(ctx, &config.ReadOptions{Content: raw}, true, config.DefaultClientOptions(), false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if s := string(parsed); strings.Contains(s, `"tag":"proxy"`) || strings.Contains(s, "cp-wg") {
+		t.Fatalf("a group whose only member was dropped must not survive: %s", s)
+	}
+	msg := collector.MessageJSON()
+	if !strings.Contains(msg, "cp-wg") {
+		t.Fatalf("both drops must be reported: %s", msg)
+	}
+}
+
+// The endpoint filter runs before the outbound one (a group may name an
+// endpoint), but the warnings keep their order: outbounds first, endpoints
+// after. The first drop is the headline cause the UI shows, and the sample
+// list is capped, so the order decides what the user gets to see.
+func TestSoftParseWarnsOutboundsBeforeEndpoints(t *testing.T) {
+	ctx, collector := config.WithParseWarnings(config_test_libboxCtx())
+	raw := `{"endpoints":[{"type":"futureep","tag":"aa-endpoint"}],
+		"outbounds":[
+		{"type":"futureout","tag":"zz-out"},
+		{"type":"vless","tag":"vless-1","server":"1.2.3.4","server_port":443,"uuid":"387c6b84-2e30-4b67-83c9-aa5692550e65"}]}`
+	if _, err := config.ParseConfigBytes(ctx, &config.ReadOptions{Content: raw}, true, config.DefaultClientOptions(), false); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var payload struct {
+		Warnings struct {
+			Dropped int      `json:"dropped"`
+			TopDrop string   `json:"topDrop"`
+			Samples []string `json:"dropSamples"`
+		} `json:"parseWarnings"`
+	}
+	if err := json.Unmarshal([]byte(collector.MessageJSON()), &payload); err != nil {
+		t.Fatalf("not a warnings payload: %v (%s)", err, collector.MessageJSON())
+	}
+	if payload.Warnings.Dropped != 2 || len(payload.Warnings.Samples) != 2 {
+		t.Fatalf("both drops must be reported: %+v", payload.Warnings)
+	}
+	if !strings.Contains(payload.Warnings.Samples[0], "zz-out") || !strings.Contains(payload.Warnings.Samples[1], "aa-endpoint") {
+		t.Fatalf("outbound drops come first, endpoint drops after: %v", payload.Warnings.Samples)
+	}
+	if !strings.Contains(payload.Warnings.TopDrop, "futureout") {
+		t.Fatalf("the headline cause is the first drop, the outbound's: %q", payload.Warnings.TopDrop)
+	}
+}

@@ -17,7 +17,6 @@ func SaveCurrentConfig(ctx context.Context, path string, options option.Options)
 		return err
 	}
 	p, err := filepath.Abs(path)
-	fmt.Printf("Saving config to %v %+v\n", p, err)
 	if err != nil {
 		return err
 	}

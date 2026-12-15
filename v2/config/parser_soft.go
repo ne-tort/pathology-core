@@ -20,6 +20,13 @@ import (
 // an error so callers (Flutter compile fallback / validate soft-fail) can keep
 // the raw body instead of persisting {"outbounds":[]}.
 func filterValidLeavesJSON(ctx context.Context, content []byte, filterInbounds bool) ([]byte, error) {
+	return filterLeaves(ctx, content, filterInbounds, false)
+}
+
+// filterLeaves is filterValidLeavesJSON with the standalone-CLI leniency
+// switch: lenient trims a group to the members the filter kept instead of
+// dropping the group with them (see filterOutboundLeaves).
+func filterLeaves(ctx context.Context, content []byte, filterInbounds bool, lenient bool) ([]byte, error) {
 	var root map[string]interface{}
 	if err := json.Unmarshal(content, &root); err != nil {
 		return content, nil
@@ -35,6 +42,18 @@ func filterValidLeavesJSON(ctx context.Context, content []byte, filterInbounds b
 		for _, w := range warnings {
 			fmt.Printf("[SingboxParser] migrate 1.4→1.5: %s\n", w)
 			warns.addMigration(w)
+		}
+	}
+
+	// Lenient (standalone CLI): a key this build does not know goes next and
+	// after the rewrite above — a legacy key is "unknown" to the strict decoder
+	// too, and pruning it would throw away the value the rewrite converts. In
+	// the strict decoder such a key costs the whole object (leaf filter below,
+	// dns isolation); here it costs only the key.
+	if lenient {
+		for _, path := range pruneUnknownFields(ctx, root, filterInbounds) {
+			changed = true
+			fmt.Printf("[SingboxParser] lenient: dropped unsupported option %s\n", path)
 		}
 	}
 
@@ -54,9 +73,22 @@ func filterValidLeavesJSON(ctx context.Context, content []byte, filterInbounds b
 	// carrying its own "{parent}-auto" would collide at engine start.
 	index := newTagIndex(root)
 
+	// Endpoints go first: they share the outbound tag namespace, so a group may
+	// name a wireguard endpoint as a member, and the group check needs to know
+	// which endpoint tags survive. It used to know none and dropped such a
+	// group with "references unknown outbound tags".
+	// Their warnings are held back and appended after the outbound ones, so the
+	// summary the UI shows (first cause, samples) is the one it showed when
+	// outbounds were filtered first.
+	epCtx, epWarns := ctx, (*ParseWarningsCollector)(nil)
+	if parseWarningsFrom(ctx) != nil {
+		epCtx, epWarns = WithParseWarnings(ctx)
+	}
+	keptEp := filterEndpointLeaves(epCtx, inEp, index)
+
 	if len(inOut) > 0 {
-		filtered := filterOutboundLeaves(ctx, inOut, index)
-		if len(filtered) != len(inOut) {
+		filtered, trimmed := filterOutboundLeaves(ctx, inOut, index, lenient, leafTagSet(keptEp))
+		if len(filtered) != len(inOut) || trimmed {
 			changed = true
 		}
 		if len(filtered) == 0 {
@@ -65,9 +97,10 @@ func filterValidLeavesJSON(ctx context.Context, content []byte, filterInbounds b
 			root["outbounds"] = filtered
 		}
 	}
+	parseWarningsFrom(ctx).absorb(epWarns)
 
 	if len(inEp) > 0 {
-		filtered := filterEndpointLeaves(ctx, inEp, index)
+		filtered := keptEp
 		if len(filtered) != len(inEp) {
 			changed = true
 		}
@@ -263,9 +296,18 @@ func countProtocolLeaves(items []interface{}) int {
 	return n
 }
 
-func filterOutboundLeaves(ctx context.Context, items []interface{}, index *tagIndex) []interface{} {
+// filterOutboundLeaves validates leaves and groups in document order and
+// reports whether it modified a kept object (lenient only: a trimmed group),
+// so the caller knows the document has to be re-encoded. endpointTags are the
+// tags of the endpoints that survived their own filter: they are legal member
+// targets, though they are not outbounds. lenient is the standalone-CLI
+// switch: a group naming a leaf that was dropped above (unknown type,
+// undecodable, duplicate) keeps its live members instead of being dropped with
+// them — the CLI has no import dialog to explain a lost selector.
+func filterOutboundLeaves(ctx context.Context, items []interface{}, index *tagIndex, lenient bool, endpointTags map[string]bool) ([]interface{}, bool) {
 	var leaves []interface{}
 	var groups []interface{}
+	modified := false
 	warns := parseWarningsFrom(ctx)
 	// Duplicate tags are fatal downstream: the engine rejects the whole config
 	// with "duplicate outbound/endpoint tag". Drop the later duplicates here so
@@ -356,17 +398,40 @@ func filterOutboundLeaves(ctx context.Context, items []interface{}, index *tagIn
 	}
 
 	if len(groups) == 0 {
-		return leaves
+		return leaves, false
 	}
 
 	// Validate selector/urltest/balancer against the kept leaf set. pool is
 	// built once and grown as groups are accepted; the accepted-tag set is
 	// updated incrementally instead of being rebuilt from the whole pool after
 	// every accepted group (that was O(groups x nodes)).
+	// The subserver's client template ships its own {"type":"direct","tag":"direct"}.
+	// Adding the stub next to it made every group check fail with "duplicate
+	// outbound/endpoint tag: direct", so a profile with groups + direct lost all
+	// of them. checkOutboundLeafRange renames its stub for the same reason.
+	leafTags := leafTagSet(leaves)
+	tagSet := leafTagSet(leaves)
+	for tag := range endpointTags {
+		leafTags[tag] = true
+		tagSet[tag] = true
+	}
 	pool := make([]interface{}, 0, len(leaves)+1+len(groups))
 	pool = append(pool, leaves...)
-	pool = append(pool, stubDirectOutbound())
-	tagSet := leafTagSet(pool)
+	if !tagSet[stubTag] {
+		pool = append(pool, stubDirectOutbound())
+	}
+	tagSet[stubTag] = true
+	leafTags[stubTag] = true
+	// lenient: a group may name another group whatever the document order and
+	// whether or not that group survives; a group dropped in the loop below is
+	// pruned from the others' members afterwards (settleLenientGroups).
+	known := tagSet
+	if lenient {
+		known = leafTagSet(groups)
+		for tag := range tagSet {
+			known[tag] = true
+		}
+	}
 	// scratch is reused by every group check so the pool is not re-copied into a
 	// fresh slice per group.
 	scratch := make([]interface{}, 0, len(pool)+2)
@@ -377,12 +442,18 @@ func filterOutboundLeaves(ctx context.Context, items []interface{}, index *tagIn
 			continue
 		}
 		typ := leafType(m)
+		if lenient {
+			if trimmed := trimGroupMembers(m, known); len(trimmed) > 0 {
+				modified = true
+				fmt.Printf("[SingboxParser] lenient: removed members %s from %s %q: not kept in this profile\n", quoteTagList(trimmed), typ, leafTag(m))
+			}
+		}
 		if !outboundTypeRegistered(typ) {
 			fmt.Printf("[SingboxParser] skip unknown outbound group type %q tag=%q\n", typ, leafTag(m))
 			warns.addDrop("group", typ, leafTag(m), fmt.Sprintf("unknown group type %q", typ))
 			continue
 		}
-		if ok, reason := checkOutboundGroup(ctx, m, pool, tagSet, &scratch); ok {
+		if ok, reason := checkOutboundGroup(ctx, m, pool, known, &scratch); ok {
 			leaves = append(leaves, item)
 			pool = append(pool, item)
 			if tag := leafTag(m); tag != "" {
@@ -394,7 +465,104 @@ func filterOutboundLeaves(ctx context.Context, items []interface{}, index *tagIn
 		}
 	}
 
-	return leaves
+	if lenient {
+		var settled bool
+		leaves, settled = settleLenientGroups(ctx, leaves, leafTags)
+		modified = modified || settled
+	}
+
+	return leaves, modified
+}
+
+// settleLenientGroups finishes the lenient group pass and reports whether it
+// changed anything. A group dropped in the loop (unknown type, invalid) leaves
+// its tag in the groups that name it, so members are trimmed again against the
+// groups that actually survived, until nothing changes; a group left without
+// members goes the same way. leafTags are the tags of the non-group objects,
+// which never change here.
+//
+// A trimmed group is checked again: the engine accepted it with the members it
+// had then, and fewer can be fewer than it needs — a scatter wants two paths.
+func settleLenientGroups(ctx context.Context, items []interface{}, leafTags map[string]bool) ([]interface{}, bool) {
+	warns := parseWarningsFrom(ctx)
+	modified := false
+	for round := 0; round < scrubMaxRounds; round++ {
+		live := make(map[string]bool, len(leafTags)+len(items))
+		for tag := range leafTags {
+			live[tag] = true
+		}
+		for _, item := range items {
+			if m, ok := item.(map[string]interface{}); ok && isGroupType(leafType(m)) {
+				if tag := leafTag(m); tag != "" {
+					live[tag] = true
+				}
+			}
+		}
+		isGroup := func(item interface{}) (map[string]interface{}, bool) {
+			m, ok := item.(map[string]interface{})
+			return m, ok && isGroupType(leafType(m))
+		}
+		var leaves []interface{}
+		for _, item := range items {
+			if _, ok := isGroup(item); !ok {
+				leaves = append(leaves, item)
+			}
+		}
+		changed := false
+		var scratch []interface{}
+		out := make([]interface{}, 0, len(items))
+		for i, item := range items {
+			m, ok := isGroup(item)
+			if !ok {
+				out = append(out, item)
+				continue
+			}
+			typ, tag := leafType(m), leafTag(m)
+			trimmed := trimGroupMembers(m, live)
+			if len(trimmed) > 0 {
+				modified = true
+				fmt.Printf("[SingboxParser] lenient: removed members %s from %s %q: their group was dropped\n", quoteTagList(trimmed), typ, tag)
+			}
+			if !groupHasMembers(m) {
+				modified = true
+				fmt.Printf("[SingboxParser] lenient: dropped %s %q: no members left\n", typ, tag)
+				warns.addDrop("group", typ, tag, "no members left")
+				changed = true
+				continue
+			}
+			if len(trimmed) > 0 {
+				// Checked against what is live now: the leaves, the groups kept
+				// earlier in this round and the ones still after it. A group
+				// dropped earlier in the round is left out on purpose — it
+				// would fail the check on its own.
+				candidates := make([]interface{}, 0, len(items))
+				candidates = append(candidates, leaves...)
+				for _, other := range out {
+					if _, ok := isGroup(other); ok {
+						candidates = append(candidates, other)
+					}
+				}
+				for _, other := range items[i+1:] {
+					if _, ok := isGroup(other); ok {
+						candidates = append(candidates, other)
+					}
+				}
+				if _, reason := checkOutboundGroup(ctx, m, candidates, live, &scratch); reason != nil {
+					modified = true
+					changed = true
+					fmt.Printf("[SingboxParser] skip invalid outbound group type=%q tag=%q: %v\n", typ, tag, reason)
+					warns.addDrop("group", typ, tag, reason)
+					continue
+				}
+			}
+			out = append(out, item)
+		}
+		items = out
+		if !changed {
+			break
+		}
+	}
+	return items, modified
 }
 
 // outboundLeafCheck is one outbound leaf waiting for (or holding) its verdict.
@@ -682,6 +850,42 @@ func checkOutboundGroup(ctx context.Context, group map[string]interface{}, pool 
 		"route":     map[string]interface{}{"final": firstRoutableTag(out)},
 	}
 	return checkConfigMap(ctx, cfg)
+}
+
+// trimGroupMembers removes, in place, every member reference tagSet does not
+// declare and returns the removed tags. A selector whose default was removed is
+// re-pointed at its first live member.
+func trimGroupMembers(group map[string]interface{}, tagSet map[string]bool) []string {
+	var removed []string
+	typ := leafType(group)
+	for _, key := range groupMemberRefKeys(typ) {
+		members, ok := group[key].([]interface{})
+		if !ok {
+			continue
+		}
+		live := make([]interface{}, 0, len(members))
+		for _, ref := range members {
+			tag := strings.TrimSpace(fmt.Sprint(ref))
+			if tag != "" && !tagSet[tag] {
+				removed = append(removed, tag)
+				continue
+			}
+			live = append(live, ref)
+		}
+		if len(live) == 0 {
+			delete(group, key)
+		} else {
+			group[key] = live
+		}
+	}
+	if def, _ := group["default"].(string); def != "" && !tagSet[def] {
+		if members, _ := group["outbounds"].([]interface{}); len(members) > 0 {
+			group["default"] = members[0]
+		} else {
+			delete(group, "default")
+		}
+	}
+	return removed
 }
 
 // checkEndpointLeaves is checkEndpointLeaf for a whole subscription: one engine

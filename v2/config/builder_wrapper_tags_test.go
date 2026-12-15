@@ -60,9 +60,11 @@ func TestWrapperTagsJoinSelectorWithoutChangingDefaultsOrBalancerPools(t *testin
 		wantDefault      string
 	}{
 		{
+			// A scatter over one path is refused by the engine at creation
+			// ("scatter: need at least 2 paths"), so the build drops it.
 			name:             "single leaf remains the default",
 			leafTags:         []string{"node-a"},
-			wantSelectorTags: []string{"node-a", "fo", "sc"},
+			wantSelectorTags: []string{"node-a", "fo"},
 			wantDefault:      "node-a",
 		},
 		{
@@ -105,11 +107,12 @@ func TestWrapperTagsJoinTestModeProbePool(t *testing.T) {
 	opt := DefaultClientOptions()
 	opt.TestMode = true
 	var out option.Options
-	if err := setOutbounds(&out, wrapperTagsTestInput("node-a"), opt, &map[string][]string{}); err != nil {
+	// Two leaves: the scatter needs both for the engine to construct it.
+	if err := setOutbounds(&out, wrapperTagsTestInput("node-a", "node-b"), opt, &map[string][]string{}); err != nil {
 		t.Fatal(err)
 	}
 	selector := wrapperTagsSelector(t, out)
-	want := []string{"node-a", "fo", "sc"}
+	want := []string{"node-a", "node-b", "fo", "sc"}
 	if !reflect.DeepEqual(selector.Outbounds, want) {
 		t.Fatalf("TestMode probe pool=%v want %v", selector.Outbounds, want)
 	}
@@ -125,7 +128,7 @@ func TestTestModeSlimOutboundTagTargetsWrapper(t *testing.T) {
 			opt.TestMode = true
 			opt.TestOutboundTag = wrapperTag
 			var out option.Options
-			if err := setOutbounds(&out, wrapperTagsTestInput("node-a"), opt, &map[string][]string{}); err != nil {
+			if err := setOutbounds(&out, wrapperTagsTestInput("node-a", "node-b"), opt, &map[string][]string{}); err != nil {
 				t.Fatal(err)
 			}
 			selector := wrapperTagsSelector(t, out)
